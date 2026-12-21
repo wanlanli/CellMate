@@ -59,6 +59,7 @@ from ._prediction import (
     NORM_FEATURE,
     FOCAL_FEATURE,
     CANDI_FEATURE,
+    OTHER_FEATURE,
     train_row_classifier,
     score_row_classifier,
     ConditionalLogit,
@@ -66,6 +67,7 @@ from ._prediction import (
     score_conditional_logit,
     train_learning_to_rank,
     score_learning_to_rank,
+    evaluate_feature_removal_ltr,
 )
 
 
@@ -132,6 +134,7 @@ __all__ = [
     "NORM_FEATURE",
     "FOCAL_FEATURE",
     "CANDI_FEATURE",
+    "OTHER_FEATURE",
     "train_row_classifier",
     "score_row_classifier",
     "ConditionalLogit",
@@ -139,4 +142,5 @@ __all__ = [
     "score_conditional_logit",
     "train_learning_to_rank",
     "score_learning_to_rank",
+    "evaluate_feature_removal_ltr",
 ]

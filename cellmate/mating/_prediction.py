@@ -19,6 +19,8 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from ._svm_prediction import top_k_hits, random_baseline_series
+
 
 RANK_COLUMNS = {
     # feature: (output column, ascending)
@@ -356,6 +358,91 @@ def train_learning_to_rank(data: pd.DataFrame, feature_columns=None, group_col="
 def score_learning_to_rank(ranker, data: pd.DataFrame, feature_columns=None) -> np.ndarray:
     feature_columns = list(feature_columns or getattr(ranker, "feature_columns_", DEFAULT_FEATURE_COLUMNS))
     return ranker.predict(data[feature_columns])
+
+
+def evaluate_feature_removal_ltr(train_df: pd.DataFrame, test_df: pd.DataFrame, feature_columns,
+                                  remove_groups: dict, group_col: str = "decision_id",
+                                  label_column: str = "flag", k: int = 1, min_candidates: int = None,
+                                  n_candidates_col: str = "n_candidates_frame", random_state: int = 0,
+                                  n_boot: int = 2000, boot_seed: int = 0, **lgbm_kwargs) -> pd.DataFrame:
+    """`_rank_prediction.evaluate_feature_removal`/
+    `_svm_prediction.evaluate_feature_removal_absolute`'s counterpart for
+    `train_learning_to_rank`/`score_learning_to_rank` (the `LGBMRanker`
+    learning-to-rank model above) -- how much top-`k` partner-pick accuracy
+    is lost when a feature/group is removed from `feature_columns` and
+    everything else is kept, fit the same `LGBMRanker` way as the rest of
+    this module.
+
+    Fits the full-`feature_columns` baseline once, then one ranker per
+    `remove_groups` entry on `feature_columns` minus that entry's columns
+    (`remove_groups`: `{name: [columns]}`, each entry independent -- a
+    1-column list tests that feature's own removal, a multi-column list
+    tests a bundle together, same convention as the other two
+    `evaluate_feature_removal*`). `lgbm_kwargs` are forwarded to
+    `train_learning_to_rank` for every fit (baseline and every ablation) --
+    same ranker settings throughout, only the feature set changes.
+
+    Same paired-bootstrap CI as the other two: resamples `top_k_hits`'s
+    per-decision hit arrays (decisions, not rows) with replacement and
+    re-differences the two already-fitted models' hits on each resample --
+    paired because both models are scored on the exact same test decisions,
+    so an unpaired CI on each accuracy separately would overstate the
+    uncertainty on their difference. No retraining involved in the
+    bootstrap itself.
+
+    Returns one row per `remove_groups` entry, in that dict's order -- same
+    columns as `evaluate_feature_removal`/`evaluate_feature_removal_absolute`:
+    `group, n_removed, n_kept, baseline_top_k, ablated_top_k, delta,
+    delta_ci_lo, delta_ci_hi, random_top_k` -- so
+    `cellmate.visualize.plot_feature_removal` works on this output
+    unchanged.
+    """
+    feature_columns = list(feature_columns)
+
+    def _fit_score_hits(columns):
+        model = train_learning_to_rank(train_df, feature_columns=columns, group_col=group_col,
+                                        label_column=label_column, random_state=random_state, **lgbm_kwargs)
+        scored = test_df.copy()
+        scored["pred_prob"] = score_learning_to_rank(model, scored, feature_columns=columns)
+        return top_k_hits(scored, k=k, group_col=group_col, label_col=label_column,
+                           min_candidates=min_candidates, n_candidates_col=n_candidates_col)
+
+    baseline_hits = _fit_score_hits(feature_columns)
+    random_top_k = random_baseline_series(test_df, k=k, group_col=group_col,
+                                           n_candidates_col=n_candidates_col,
+                                           min_candidates=min_candidates).mean()
+    rng = np.random.default_rng(boot_seed)
+
+    records = []
+    for name, remove_cols in remove_groups.items():
+        remove_cols = set(remove_cols)
+        kept = [c for c in feature_columns if c not in remove_cols]
+        if not kept:
+            raise ValueError(f"remove_groups[{name!r}] removes every column in feature_columns -- "
+                              "nothing left to train on")
+        ablated_hits = _fit_score_hits(kept)
+
+        common_idx = baseline_hits.index.intersection(ablated_hits.index)
+        b = baseline_hits.loc[common_idx].to_numpy(dtype=float)
+        a = ablated_hits.loc[common_idx].to_numpy(dtype=float)
+        n = len(common_idx)
+
+        resample = rng.integers(0, n, size=(n_boot, n))
+        boot_delta = b[resample].mean(axis=1) - a[resample].mean(axis=1)
+        ci_lo, ci_hi = np.percentile(boot_delta, [2.5, 97.5])
+
+        records.append({
+            "group": name,
+            "n_removed": len(feature_columns) - len(kept),
+            "n_kept": len(kept),
+            "baseline_top_k": b.mean(),
+            "ablated_top_k": a.mean(),
+            "delta": b.mean() - a.mean(),
+            "delta_ci_lo": ci_lo,
+            "delta_ci_hi": ci_hi,
+            "random_top_k": random_top_k,
+        })
+    return pd.DataFrame.from_records(records)
 
 
 # def top_k_hits(scored_df: pd.DataFrame, k: int = 1, group_col=None,
